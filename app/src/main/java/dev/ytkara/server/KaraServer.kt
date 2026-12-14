@@ -4,9 +4,18 @@ import android.content.res.AssetManager
 import android.util.Log
 import dev.ytkara.KaraSession
 import dev.ytkara.Phase
+import dev.ytkara.extract.BlocklistStore
+import dev.ytkara.extract.Genre
+import dev.ytkara.extract.GenreDto
+import dev.ytkara.extract.SearchBatches
+import dev.ytkara.extract.SearchResult
+import dev.ytkara.extract.SearchService
 import dev.ytkara.extract.YouTubeUrls
 import dev.ytkara.player.PlayerSnapshot
+import dev.ytkara.player.Reaction
+import dev.ytkara.queue.FavoritesStore
 import dev.ytkara.queue.QueueEntry
+import dev.ytkara.queue.VideoMeta
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -27,12 +36,60 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.FileNotFoundException
 
 @Serializable
-data class AddRequest(val url: String, val singer: String? = null, val key: Int? = null)
+data class AddRequest(
+    val url: String,
+    val singer: String? = null,
+    val key: Int? = null,
+    // From a search result: when title is given the entry skips the metadata lookup.
+    val title: String? = null,
+    val channel: String? = null,
+    val thumb: String? = null,
+    val durationSec: Long? = null,
+)
+
+@Serializable
+data class SearchResponse(
+    val results: List<SearchResult>,
+    /** Pass as `page` for more results; left out when there are no more. */
+    val next: String? = null,
+)
+
+@Serializable
+data class GenresResponse(val genres: List<GenreDto>)
+
+/** Skips the song playing, if it's still the one with this entry id. */
+@Serializable
+data class SkipRequest(val id: String)
+
+/** Saves a song to a singer's favorites; the song's fields are those of a search result. */
+@Serializable
+data class FavoriteRequest(
+    val singer: String,
+    val url: String,
+    val title: String,
+    val channel: String? = null,
+    val thumb: String? = null,
+    val durationSec: Long? = null,
+)
+
+/** A singer's favorites, newest first. */
+@Serializable
+data class FavoritesResponse(val favorites: List<SearchResult>)
+
+@Serializable
+data class BlockTermRequest(val term: String)
+
+/** The blocked words, sorted. */
+@Serializable
+data class BlocklistResponse(val terms: List<String>)
 
 @Serializable
 data class UpdateRequest(val singer: String? = null, val key: Int? = null)
@@ -57,7 +114,10 @@ data class StateResponse(
 @Serializable
 data class ErrorResponse(val error: String)
 
-/** The LAN API and the web UI (served from assets/web). */
+/**
+ * The LAN API and the web UI (served from assets/web). The routes and JSON match the Apple TV
+ * app's, so phones and other frontends work with either TV.
+ */
 class KaraServer(
     private val session: KaraSession,
     private val assets: AssetManager,
@@ -105,11 +165,90 @@ class KaraServer(
                     val req = call.receive<AddRequest>()
                     val url = YouTubeUrls.normalize(req.url)
                         ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("That isn't a YouTube video link"))
+                    val meta = req.title?.takeIf { it.isNotBlank() }?.let {
+                        VideoMeta(it.take(200), req.channel, req.thumb, req.durationSec ?: 0)
+                    }
                     try {
-                        call.respond(HttpStatusCode.Created, session.repo.add(url, req.singer, req.key))
+                        call.respond(HttpStatusCode.Created, session.repo.add(url, req.singer, req.key, meta))
                     } catch (e: IllegalArgumentException) {
                         call.respond(HttpStatusCode.Conflict, ErrorResponse(e.message ?: "Can't add"))
                     }
+                }
+                get("/api/search") {
+                    val params = call.request.queryParameters
+                    // A `genre` (by name, from /api/genres) narrows the search, or is the search when no `q`.
+                    val q = SearchService.withGenre(params["q"].orEmpty(), Genre.named(params["genre"]))
+                    if (q.isEmpty()) return@get call.respond(HttpStatusCode.BadRequest, ErrorResponse("Type something to search for"))
+                    val karaoke = params["karaoke"] != "0"
+                    // `page` is the `next` of the previous reply; a reply without `next` is the last.
+                    val token = params["page"]?.takeIf { it.isNotEmpty() }
+                    val batch = try {
+                        SearchBatches.batch(token, session.searchPage(q, karaoke))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: SearchService.BadTokenException) {
+                        return@get call.respond(HttpStatusCode.BadRequest, ErrorResponse(e.message!!))
+                    } catch (e: Throwable) {
+                        Log.w("ytkara", "search failed for '$q'", e)
+                        return@get call.respond(HttpStatusCode.BadGateway, ErrorResponse("YouTube search failed"))
+                    }
+                    call.respond(SearchResponse(batch.results, batch.next))
+                }
+                get("/api/genres") {
+                    call.respond(GenresResponse(Genre.all.map { GenreDto(it.name, it.emoji, it.hue) }))
+                }
+                post("/api/skip") {
+                    val req = call.receive<SkipRequest>()
+                    if (withContext(Dispatchers.Main) { session.skipFromPhone(req.id) }) {
+                        call.respond(HttpStatusCode.NoContent)
+                    } else {
+                        call.respond(HttpStatusCode.Conflict, ErrorResponse("That song isn't playing anymore"))
+                    }
+                }
+                post("/api/react/{reaction}") {
+                    val reaction = Reaction.of(call.parameters["reaction"]) ?: return@post call.notFound()
+                    withContext(Dispatchers.Main) { session.react(reaction) }
+                    call.respond(HttpStatusCode.NoContent)
+                }
+                // GET lists ?singer='s favorites, POST saves one, DELETE removes ?singer=&url=.
+                // Each answers with the singer's whole list.
+                get("/api/favorites") {
+                    val singer = call.request.queryParameters["singer"].orEmpty()
+                    call.respond(FavoritesResponse(session.favorites.songs(singer)))
+                }
+                post("/api/favorites") {
+                    val req = call.receive<FavoriteRequest>()
+                    if (FavoritesStore.key(req.singer) == null) {
+                        return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("Type your name first"))
+                    }
+                    val url = YouTubeUrls.normalize(req.url)
+                        ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("That isn't a YouTube video link"))
+                    val title = req.title.trim().take(200)
+                    if (title.isEmpty()) return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("A song needs a title"))
+                    val song = SearchResult(url, title, req.channel, req.thumb, req.durationSec ?: 0)
+                    call.respond(FavoritesResponse(withContext(Dispatchers.IO) { session.favorites.add(song, req.singer) }))
+                }
+                delete("/api/favorites") {
+                    val params = call.request.queryParameters
+                    val url = params["url"]?.let(YouTubeUrls::normalize).orEmpty()
+                    val singer = params["singer"].orEmpty()
+                    call.respond(FavoritesResponse(withContext(Dispatchers.IO) { session.favorites.remove(url, singer) }))
+                }
+                // GET lists the blocked words, POST {"term"} adds one, DELETE ?term= removes one.
+                // Each answers with the whole list.
+                get("/api/blocklist") {
+                    call.respond(BlocklistResponse(session.blocklist.terms))
+                }
+                post("/api/blocklist") {
+                    val req = call.receive<BlockTermRequest>()
+                    try {
+                        call.respond(BlocklistResponse(session.blocklist.add(req.term)))
+                    } catch (e: BlocklistStore.Failure) {
+                        call.respond(if (e.full) HttpStatusCode.Conflict else HttpStatusCode.BadRequest, ErrorResponse(e.message!!))
+                    }
+                }
+                delete("/api/blocklist") {
+                    call.respond(BlocklistResponse(session.blocklist.remove(call.request.queryParameters["term"].orEmpty())))
                 }
                 patch("/api/queue/{id}") {
                     val req = call.receive<UpdateRequest>()
