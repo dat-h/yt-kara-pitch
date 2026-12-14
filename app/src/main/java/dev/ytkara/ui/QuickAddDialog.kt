@@ -11,6 +11,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,31 +29,41 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key as KeyCode
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import dev.ytkara.extract.SearchResult
 import dev.ytkara.player.Key
+import dev.ytkara.queue.QueueRepository
 
 /**
  * Who's singing and in which key, with as few remote presses as possible: OK on a singer, OK on
- * Add. Names can be fixed later from a phone.
+ * Add. "New name" opens the keyboard for a singer who isn't in the list yet.
  */
 @Composable
 fun QuickAddDialog(
     result: SearchResult,
     singers: List<String>,
+    /** A name typed with "New name", so the session can offer it again later. */
+    onNewName: (String) -> Unit,
     onAdd: (singer: String, key: Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var singer by remember { mutableStateOf("") }
+    /** Names typed in this dialog, shown first so the new one is easy to see and pick again. */
+    var typed by remember { mutableStateOf(emptyList<String>()) }
+    var draft by remember { mutableStateOf("") }
+    val names = typed + singers.filter { it !in typed }
     var key by remember { mutableIntStateOf(0) }
     val firstChip = remember { FocusRequester() }
     val addButton = remember { FocusRequester() }
@@ -72,13 +85,24 @@ fun QuickAddDialog(
             Text("Who's singing?", color = Kara.TextDim, fontSize = 15.sp)
             Spacer(Modifier.height(8.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                (singers + "").forEachIndexed { i, name ->
+                (names + "").forEachIndexed { i, name ->
                     FocusPill(
                         name.ifEmpty { "No name" },
                         selected = singer == name,
                         modifier = if (i == 0) Modifier.focusRequester(firstChip) else Modifier,
                     ) {
                         singer = name
+                        addButton.requestFocus()
+                    }
+                }
+                // OK opens the Fire TV keyboard; its action key picks the name.
+                NewNameField(draft, onChange = { draft = it.take(QueueRepository.MAX_SINGER) }) {
+                    val name = draft.trim()
+                    draft = ""
+                    if (name.isNotEmpty()) {
+                        typed = listOf(name) + (typed - name)
+                        singer = name
+                        onNewName(name)
                         addButton.requestFocus()
                     }
                 }
@@ -96,6 +120,24 @@ fun QuickAddDialog(
             }
         }
     }
+}
+
+@Composable
+private fun NewNameField(value: String, onChange: (String) -> Unit, onSubmit: () -> Unit) {
+    TvTextField(
+        value = value,
+        onValueChange = onChange,
+        placeholder = "+ New name",
+        imeAction = ImeAction.Done,
+        onSubmit = onSubmit,
+        modifier = Modifier.width(180.dp),
+        fontWeight = FontWeight.Bold,
+        background = Kara.SurfaceHigh,
+        shape = RoundedCornerShape(50),
+        horizontalPadding = 20.dp,
+        // Picking the name moves focus to Add.
+        refocusAfterSubmit = false,
+    )
 }
 
 /** ◀ Key +2 ▶ — Left/Right change it while focused. */

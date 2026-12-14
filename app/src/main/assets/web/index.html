@@ -16,32 +16,17 @@
   </header>
 
   <main>
-    <section class="card search">
-      <h2>Search YouTube</h2>
-      <form id="searchForm" class="search-row" autocomplete="off">
-        <input id="q" type="search" enterkeyhint="search" placeholder="Song or artist">
-        <button type="submit" class="ghost">Search</button>
-      </form>
-      <label class="check"><input id="karaoke" type="checkbox" checked> Add “karaoke” to the search</label>
-      <p id="searchStatus" class="dim small" hidden></p>
-      <ul id="results" class="results"></ul>
-      <p class="dim small">Results are added with the singer and key below.</p>
+    <section class="card singer-card">
+      <label class="field">
+        <span>Who's singing?</span>
+        <input id="singer" type="text" maxlength="40" placeholder="Your name" autocomplete="nickname">
+      </label>
+      <p class="dim small">Used for songs you add from search or from a link.</p>
     </section>
 
     <form id="add" class="card add" autocomplete="off">
-      <h2>Singer, key, or paste a link</h2>
-      <label class="field">
-        <span>YouTube link</span>
-        <div class="paste-row">
-          <input id="url" type="url" inputmode="url" placeholder="https://youtu.be/…">
-          <button type="button" id="paste" class="ghost" hidden>Paste</button>
-        </div>
-      </label>
-      <label class="field">
-        <span>Singer</span>
-        <input id="singer" type="text" maxlength="40" placeholder="Your name">
-      </label>
-      <div class="field">
+      <h2>Key, or paste a link</h2>
+      <div class="key-row">
         <span>Key</span>
         <div class="stepper" data-for="addKey">
           <button type="button" data-step="-1" aria-label="Lower key">−</button>
@@ -49,12 +34,22 @@
           <button type="button" data-step="1" aria-label="Raise key">+</button>
         </div>
       </div>
+      <div class="paste-row">
+        <input id="url" type="url" inputmode="url" placeholder="YouTube link" aria-label="YouTube link">
+        <button type="button" id="paste" class="ghost" hidden>Paste</button>
+        <button type="submit" class="add-link" id="addBtn">Add</button>
+      </div>
       <p id="addError" class="error" hidden></p>
-      <button type="submit" class="primary" id="addBtn">Add to queue</button>
     </form>
 
     <section id="now" class="card now" hidden>
-      <h2>Now singing</h2>
+      <div class="now-head">
+        <h2>Now singing</h2>
+        <div class="now-buttons">
+          <button type="button" id="nowFav" class="fav" aria-pressed="false" aria-label="Save to my favorites">♡</button>
+          <button type="button" id="skip" class="ghost skip"><span aria-hidden="true">⏭</span> Skip</button>
+        </div>
+      </div>
       <div class="now-body">
         <img id="nowThumb" alt="">
         <div class="now-text">
@@ -72,11 +67,45 @@
       <ol id="queue" class="queue"></ol>
       <p id="empty" class="dim empty">The queue is empty. Add the first song!</p>
     </section>
+
+    <section class="card search">
+      <div class="search-head">
+        <h2>Search YouTube</h2>
+        <button type="button" id="favOpen" class="ghost fav-open"><span aria-hidden="true">&#x2665;&#xFE0E;</span> My favorites<span id="favCount"></span></button>
+      </div>
+      <form id="searchForm" class="search-row" autocomplete="off">
+        <input id="q" type="search" enterkeyhint="search" placeholder="Song or artist">
+        <button type="submit" class="ghost">Search</button>
+        <button type="button" id="blockOpen" class="ghost block-open" aria-label="Blocked words" title="Blocked words">&#x2298;</button>
+      </form>
+      <div id="genres" class="genres" role="group" aria-label="Genres" hidden></div>
+      <label class="check"><input id="karaoke" type="checkbox" checked> Add “karaoke” to the search</label>
+      <p class="dim small">Results are added with your name and the key above.</p>
+      <p id="searchStatus" class="dim small" hidden></p>
+      <ul id="results" class="results"></ul>
+      <div id="resultsEnd" aria-hidden="true"></div>
+      <p id="moreResults" class="dim small more" hidden></p>
+    </section>
   </main>
+
+  <nav class="reactions" aria-label="Audience reactions">
+    <button type="button" id="reactionsToggle" class="reactions-toggle" aria-expanded="false" aria-controls="reactionButtons">
+      <span aria-hidden="true">🎉</span>Reactions
+    </button>
+    <div id="reactionButtons" class="reaction-buttons" hidden>
+      <button type="button" data-reaction="clap"><span aria-hidden="true">👏</span>Clap</button>
+      <button type="button" data-reaction="ovation"><span aria-hidden="true">🙌</span>Ovation</button>
+      <button type="button" data-reaction="boo"><span aria-hidden="true">👎</span>Booo</button>
+      <button type="button" data-reaction="laugh"><span aria-hidden="true">😂</span>Laugh</button>
+    </div>
+  </nav>
 
   <template id="result">
     <li class="result">
-      <img class="thumb" alt="">
+      <div class="thumb-box">
+        <img class="thumb" alt="">
+        <button class="fav" aria-pressed="false" aria-label="Save to my favorites">♡</button>
+      </div>
       <div class="info">
         <div class="title"></div>
         <div class="meta"><span class="channel"></span><span class="chip len"></span></div>
@@ -120,6 +149,53 @@
       <div class="dialog-actions">
         <button value="cancel" class="ghost">Cancel</button>
         <button value="save" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="favDialog" class="fav-dialog" aria-labelledby="favTitle">
+    <div class="fav-dialog-head">
+      <h2 id="favTitle">My favorites</h2>
+      <button type="button" id="favClose" class="icon" aria-label="Close">✕</button>
+    </div>
+    <p id="favHint" class="dim small"></p>
+    <ul id="favList" class="fav-list"></ul>
+  </dialog>
+
+  <template id="favRow">
+    <li class="fav-row">
+      <div class="info">
+        <div class="title"></div>
+        <div class="meta"><span class="channel"></span><span class="chip len"></span></div>
+      </div>
+      <button class="fav" aria-pressed="true" aria-label="Remove from my favorites">♡</button>
+      <button class="add-result">Add</button>
+    </li>
+  </template>
+
+  <dialog id="blockDialog" class="block-dialog" aria-labelledby="blockTitle">
+    <div class="fav-dialog-head">
+      <h2 id="blockTitle">Blocked words</h2>
+      <button type="button" id="blockClose" class="icon" aria-label="Close">✕</button>
+    </div>
+    <p class="dim small block-help">Search results with any of these words in the title are hidden, on the TV and on every phone.</p>
+    <form id="blockForm" class="block-row" autocomplete="off">
+      <input id="blockTerm" type="text" maxlength="40" enterkeyhint="done" placeholder="Word to block, like “live”" aria-label="Word to block">
+      <button type="submit" class="add-link">Add</button>
+    </form>
+    <p id="blockError" class="error block-error" hidden></p>
+    <p id="blockEmpty" class="dim small block-help" hidden>No blocked words yet.</p>
+    <ul id="blockList" class="block-list"></ul>
+  </dialog>
+
+  <dialog id="skipDialog">
+    <form method="dialog">
+      <h2>Skip this song?</h2>
+      <p id="skipWhat" class="skip-what"></p>
+      <p class="dim small">It stops on the TV and the next song starts.</p>
+      <div class="dialog-actions">
+        <button value="cancel" class="ghost">Keep singing</button>
+        <button value="skip" class="danger">Skip</button>
       </div>
     </form>
   </dialog>

@@ -10,8 +10,8 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,9 +37,7 @@ import dev.ytkara.Phase
 import dev.ytkara.net.LocalAddress
 import dev.ytkara.player.Key
 import dev.ytkara.player.KaraPlayer
-import dev.ytkara.queue.EntryStatus
 import dev.ytkara.queue.QueueEntry
-import dev.ytkara.queue.VideoMeta
 import dev.ytkara.server.KaraServer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -148,6 +146,7 @@ private fun KaraRoot(
     val phase by session.phase.collectAsState()
     val queue by session.repo.state.collectAsState()
     val snapshot by session.player.collectAsState()
+    val floaters by session.floaters.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
 
     val url by produceState<String?>(null) {
@@ -188,29 +187,18 @@ private fun KaraRoot(
             is Phase.Playing -> {
                 if (player != null) VideoSurface(player)
                 if (snapshot.durationMs == 0L) LoadingCard(p.entry)
-                val upcoming = queue.queue.filter { it.status != EntryStatus.ERROR }
-                if (upcoming.isNotEmpty()) UpNextTicker(upcoming, Modifier.align(Alignment.TopCenter))
+                Ticker(queue, url, Modifier.align(Alignment.TopCenter))
                 if (snapshot.paused && snapshot.durationMs > 0) Toast("Paused", Modifier.align(Alignment.Center))
             }
         }
-        if (searchOpen) {
-            SearchScreen(
-                recentSingers = session::recentSingers,
-                onAdd = { r, singer, key ->
-                    try {
-                        session.repo.add(r.url, singer, key, VideoMeta(r.title, r.channel, r.thumb, r.durationSec))
-                    } catch (e: IllegalArgumentException) {
-                        session.notify(e.message ?: "Couldn't add that song")
-                    }
-                },
-                onClose = { onSearchOpen(false) },
-            )
-        }
+        FloatersOverlay(floaters)
+        // Drawn over the song, which keeps playing; the banner below shows on top of it.
+        if (searchOpen) SearchScreen(session, url, onClose = { onSearchOpen(false) })
         AnimatedVisibility(
             visible = added != null,
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInHorizontally { it } + fadeIn(),
+            exit = slideOutHorizontally { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomEnd),
         ) {
             // Keep drawing the last entry while the banner slides out.
             val shown = added ?: lastAdded
@@ -218,8 +206,8 @@ private fun KaraRoot(
                 AddedBanner(shown, position = queue.queue.indexOfFirst { it.id == shown.id } + 1)
             }
         }
-        // Below the up-next ticker when one is showing.
-        toast?.let { Toast(it, Modifier.align(Alignment.TopCenter).padding(top = 72.dp)) }
+        // Below the ticker.
+        toast?.let { Toast(it, Modifier.align(Alignment.TopCenter).padding(top = 88.dp)) }
     }
 }
 
